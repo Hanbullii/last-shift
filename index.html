@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Last Shift</title>
+<style>
+body{margin:0;background:#050507;color:#EFEFEF;font-family:system-ui,sans-serif}
+#box{position:relative;height:calc(100vh - 50px);overflow:hidden;background:#050507;touch-action:none;user-select:none;-webkit-user-select:none}
+#box canvas{display:block;width:100%;height:100%;outline:none}
+#box .h{position:absolute;pointer-events:none;font-size:14px}
+button{color:#EFEFEF;background:#2C2C2C;border:1px solid #878787;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+#cover{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;background:rgba(5,5,7,.8);text-align:center;padding:16px}
+#fx{position:absolute;inset:0;pointer-events:none;opacity:0;background:#fff}
+#bar{display:flex;justify-content:space-between;align-items:center;height:50px;padding:0 14px;box-sizing:border-box;font-size:13px}
+</style>
+</head>
+<body>
+<div id="box">
+<div id="fx"></div>
+<div class="h" style="left:14px;top:12px">Fuses <span id="fu">0</span>/5</div>
+<div class="h" style="right:14px;top:12px">Flash <span id="ch">2</span></div>
+<div class="h" style="left:0;right:0;top:10px;text-align:center"><span id="ar" style="font-size:20px;display:inline-block" aria-hidden="true">&#8593;</span><div id="di" style="font-size:12px"></div></div>
+<div class="h" style="left:50%;top:50%;width:4px;height:4px;margin:-2px;border-radius:50%;background:#B3B3B3"></div>
+<div class="h" id="say" aria-live="polite" aria-atomic="true" style="left:10px;right:10px;bottom:62px;text-align:center;font-size:16px"></div>
+<div class="h" style="left:14px;bottom:16px;width:120px;height:6px;background:#2C2C2C"><div id="st" style="height:100%;width:100%;background:#85B7EB"></div></div>
+<div style="position:absolute;right:12px;bottom:10px;display:flex;gap:8px"><button id="run">Sprint</button><button id="fl">Flash</button></div>
+<div id="cover"><div id="ti" style="font-size:26px">Last Shift</div><div id="su" style="font-size:14px;max-width:430px;line-height:1.6">Find 5 fuses. Get back to the elevator. It hears you when you sprint.<br>WASD to move, mouse to look, Shift to sprint, F to flash.</div><button id="go">Start shift</button></div>
+</div>
+<div id="bar"><span id="best">Best escape: none yet</span><button id="mu" aria-pressed="false">Mute</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+const $=i=>document.getElementById(i),box=$('box'),N=15,S=3;
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+// Renderer, camera and lights
+let re;try{re=new THREE.WebGLRenderer({antialias:true})}catch(e){$('su').textContent='This browser cannot run 3D graphics.';$('go').remove();return}
+re.setPixelRatio(Math.min(devicePixelRatio,1.5));re.shadowMap.enabled=true;box.prepend(re.domElement);
+const cv=re.domElement;cv.tabIndex=0;cv.setAttribute('role','img');cv.setAttribute('aria-label','First-person view of a dark hospital corridor');
+const sc=new THREE.Scene();sc.background=new THREE.Color(0x030305);sc.fog=new THREE.FogExp2(0x030305,.075);
+const cam=new THREE.PerspectiveCamera(74,1,.05,60);cam.rotation.order='YXZ';sc.add(cam);
+const amb=new THREE.AmbientLight(0x8899bb,.13);sc.add(amb);
+const torch=new THREE.SpotLight(0xfff0d0,1.9,24,.52,.5,1.1);torch.position.set(.2,-.15,0);torch.castShadow=true;torch.shadow.mapSize.set(512,512);torch.shadow.camera.near=.2;torch.target.position.set(0,0,-5);cam.add(torch,torch.target);
+const exitL=new THREE.PointLight(0x40ff90,.9,8);exitL.position.set(S,2.2,S);sc.add(exitL);
+
+// Textures and materials
+function tex(base,line,grime){
+ const k=document.createElement('canvas');k.width=k.height=256;const g=k.getContext('2d');
+ g.fillStyle=base;g.fillRect(0,0,256,256);g.strokeStyle=line;g.lineWidth=2;
+ for(let i=0;i<=256;i+=32){g.beginPath();g.moveTo(i,0);g.lineTo(i,256);g.moveTo(0,i);g.lineTo(256,i);g.stroke()}
+ g.fillStyle=grime;
+ for(let i=0;i<70;i++){g.globalAlpha=Math.random()*.25;const w=2+Math.random()*12;g.fillRect(Math.random()*256,Math.random()*256,w,w+Math.random()*70)}
+ return new THREE.CanvasTexture(k)}
+const wm=new THREE.MeshPhongMaterial({map:tex('#8a948c','#59635c','#2d1c14'),shininess:12});
+const ft=tex('#5d5a55','#3b3935','#1c0f0c');ft.wrapS=ft.wrapT=THREE.RepeatWrapping;ft.repeat.set(N,N);
+const fm=new THREE.MeshPhongMaterial({map:ft,shininess:35}),cm=new THREE.MeshPhongMaterial({color:0x33353a});
+const mid=(N-1)*S/2;
+[[fm,0,-Math.PI/2],[cm,3,Math.PI/2]].forEach(a=>{const m=new THREE.Mesh(new THREE.PlaneGeometry(N*S,N*S),a[0]);m.rotation.x=a[2];m.position.set(mid,a[1],mid);m.receiveShadow=true;sc.add(m)});
+
+// The monster
+const mon=new THREE.Group(),skin=new THREE.MeshPhongMaterial({color:0x17151a}),pale=new THREE.MeshPhongMaterial({color:0xcfc6b8}),eye=new THREE.MeshBasicMaterial({color:0xff3020}),blk=new THREE.MeshBasicMaterial({color:0});
+function part(g,m,x,y,z,p){const q=new THREE.Mesh(g,m);q.position.set(x,y,z);q.castShadow=true;(p||mon).add(q);return q}
+part(new THREE.CylinderGeometry(.22,.1,1.3,8),skin,0,1.4,0);
+const limbs=[[-.32,1.95,1.5],[.32,1.95,1.5],[-.12,.85,.9],[.12,.85,.9]].map(a=>{const g=new THREE.Group();g.position.set(a[0],a[1],0);part(new THREE.CylinderGeometry(.05,.03,a[2],6),skin,0,-a[2]/2,0,g);mon.add(g);return g});
+const head=new THREE.Group();head.position.y=2.3;mon.add(head);
+const sk=part(new THREE.SphereGeometry(.23,16,12),pale,0,0,0,head);sk.scale.set(.8,1.25,.9);
+part(new THREE.SphereGeometry(.045,8,8),eye,-.08,.06,.19,head);part(new THREE.SphereGeometry(.045,8,8),eye,.08,.06,.19,head);
+const jaw=part(new THREE.SphereGeometry(.09,10,8),blk,0,-.14,.15,head);sc.add(mon);
+
+// Elevator panel and fuses
+const panel=new THREE.Mesh(new THREE.BoxGeometry(1.8,2.5,.08),new THREE.MeshPhongMaterial({color:0x335544,emissive:0x0d4a2a}));sc.add(panel);panel.position.set(S,1.25,S/2+.05);
+const fgeo=new THREE.CylinderGeometry(.1,.1,.45,10),fmat=new THREE.MeshBasicMaterial({color:0xffc040});
+
+let g=[],walls,fuses=[],keys={},p,m,mode='menu',best=0,last=0,drag=null,joy=null,runB=false,t0=0,muted=false,ac,mg,dr;
+const wall=(x,z)=>{const r=g[Math.round(z/S)];return !r||r[Math.round(x/S)]!==0};
+const far=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
+const say=(t,d)=>{$('say').textContent=t;p.msg=d||3};
+
+// Sound
+function audio(){try{
+ if(!ac){ac=new (window.AudioContext||window.webkitAudioContext)();mg=ac.createGain();mg.gain.value=muted?0:.6;mg.connect(ac.destination);
+  const o=ac.createOscillator(),o2=ac.createOscillator();dr=ac.createGain();dr.gain.value=.05;o.frequency.value=42;o2.frequency.value=44.5;o.type=o2.type='triangle';o.connect(dr);o2.connect(dr);dr.connect(mg);o.start();o2.start()}
+ ac.resume()}catch(e){}}
+function tone(f,f2,d,v,ty){if(!ac)return;const o=ac.createOscillator(),q=ac.createGain(),t=ac.currentTime;o.type=ty||'sine';o.frequency.setValueAtTime(f,t);o.frequency.exponentialRampToValueAtTime(f2,t+d);q.gain.setValueAtTime(v,t);q.gain.exponentialRampToValueAtTime(.001,t+d);o.connect(q);q.connect(mg);o.start();o.stop(t+d)}
+function noise(f,d,v){if(!ac)return;const b=ac.createBuffer(1,ac.sampleRate*d,ac.sampleRate),a=b.getChannelData(0);for(let i=0;i<a.length;i++)a[i]=(Math.random()*2-1)*(1-i/a.length);const s=ac.createBufferSource(),q=ac.createBiquadFilter(),w=ac.createGain();s.buffer=b;q.type='bandpass';q.frequency.value=f;w.gain.value=v;s.connect(q);q.connect(w);w.connect(mg);s.start()}
+const scream=v=>{noise(1500,.9,v);tone(700,180,.9,v*.35,'sawtooth');tone(930,240,.8,v*.25,'sawtooth')};
+
+// Level generation
+function cells(){const o=[];for(let z=1;z<N-1;z++)for(let x=1;x<N-1;x++)if(!g[z][x])o.push({x:x*S,z:z*S});return o}
+function away(d){const o=cells().filter(c=>far(c,p)>d);return o[Math.floor(Math.random()*o.length)]||{x:(N-2)*S,z:(N-2)*S}}
+function build(){
+ g=Array.from({length:N},()=>Array(N).fill(1));g[1][1]=0;const k=[[1,1]];
+ while(k.length){
+  const[x,z]=k[k.length-1],o=[[2,0],[-2,0],[0,2],[0,-2]].filter(d=>g[z+d[1]]&&g[z+d[1]][x+d[0]]===1);
+  if(!o.length){k.pop();continue}
+  const d=o[Math.floor(Math.random()*o.length)];g[z+d[1]/2][x+d[0]/2]=0;g[z+d[1]][x+d[0]]=0;k.push([x+d[0],z+d[1]])}
+ for(let z=1;z<N-1;z++)for(let x=1;x<N-1;x++)if(g[z][x]&&(x+z)%2&&Math.random()<.32)g[z][x]=0;
+ if(walls){sc.remove(walls);walls.geometry.dispose()}
+ const w=[];g.forEach((r,z)=>r.forEach((v,x)=>{if(v)w.push([x,z])}));
+ walls=new THREE.InstancedMesh(new THREE.BoxGeometry(S,3,S),wm,w.length);walls.frustumCulled=false;
+ const q=new THREE.Matrix4();w.forEach((a,i)=>{q.makeTranslation(a[0]*S,1.5,a[1]*S);walls.setMatrixAt(i,q)});
+ walls.castShadow=walls.receiveShadow=true;sc.add(walls);
+ p={x:S,z:S,yaw:g[1][2]?Math.PI:-Math.PI/2,pit:0,sta:1,ch:2,n:0,bob:0,msg:0,time:0,tired:false};
+ fuses.forEach(f=>sc.remove(f));fuses=[];
+ let guard=0;
+ while(fuses.length<5&&guard++<900){
+  const c=away(11);
+  if((guard<600&&fuses.some(f=>far(f.position,c)<8))||fuses.some(f=>far(f.position,c)<1))continue;
+  const f=new THREE.Mesh(fgeo,fmat);f.position.set(c.x,1,c.z);sc.add(f);fuses.push(f)}
+ m={x:(N-2)*S,z:(N-2)*S,mode:'roam',tx:S*7,tz:S*7,stun:0,lost:0,wake:7,beat:0,step:0,nx:null};
+ mon.position.set(m.x,0,m.z);jaw.scale.y=1;
+ amb.color.set(0x8899bb);amb.intensity=.13;hud();
+}
+function hud(){$('fu').textContent=p.n;$('ch').textContent=p.ch}
+
+// Pathfinding and line of sight
+function next(a,b){
+ const ax=Math.round(a.x/S),az=Math.round(a.z/S),bx=Math.round(b.x/S),bz=Math.round(b.z/S);
+ if(ax===bx&&az===bz)return{x:b.x,z:b.z};
+ const q=[[bx,bz]],s={[bx+','+bz]:1};
+ for(let i=0;i<q.length;i++){const[x,z]=q[i];
+  for(const d of[[1,0],[-1,0],[0,1],[0,-1]]){
+   const u=x+d[0],v=z+d[1],k=u+','+v;
+   if(s[k]||!g[v]||g[v][u]!==0)continue;
+   if(u===ax&&v===az)return{x:x*S,z:z*S};
+   s[k]=1;q.push([u,v])}}
+ return{x:a.x,z:a.z}}
+function los(){const d=far(p,m),n=Math.ceil(d/.4);for(let i=1;i<n;i++)if(wall(p.x+(m.x-p.x)*i/n,p.z+(m.z-p.z)*i/n))return false;return true}
+
+function flash(){
+ if(mode!=='play')return;
+ if(p.ch<1)return say('Flash is empty. Find a fuse.',2);
+ p.ch--;hud();$('fx').style.opacity=calm?.3:.75;noise(4000,.25,.3);
+ const d=far(p,m),dot=((m.x-p.x)*-Math.sin(p.yaw)+(m.z-p.z)*-Math.cos(p.yaw))/(d||1);
+ if(d<11&&dot>.6&&los()){m.stun=2.6;scream(.35);say('It is blinded. Run!',2)}else say('You hit nothing.',1.5)}
+
+// Game states
+function end(win){
+ mode='over';if(document.pointerLockElement)document.exitPointerLock();
+ $('cover').style.display='flex';$('go').textContent='Play again';
+ if(win){if(!best||p.time<best)best=p.time;$('best').textContent='Best escape: '+best.toFixed(1)+' s';$('ti').textContent='You got out';$('su').textContent='Escaped in '+p.time.toFixed(1)+' seconds.';tone(330,660,.8,.2)}
+ else{$('ti').textContent='It got you';$('su').textContent=p.n+' of 5 fuses after '+p.time.toFixed(0)+' seconds.'}}
+function pause(){if(mode==='play'){mode='pause';keys={};joy=drag=null;runB=false;$('ti').textContent='Paused';$('su').textContent='It is waiting.';$('go').textContent='Continue';$('cover').style.display='flex'}}
+function begin(){
+ audio();
+ if(mode==='menu'||mode==='over'){build();say('It is somewhere in here. Follow the arrow to a fuse.',5)}
+ mode='play';$('cover').style.display='none';cv.focus({preventScroll:true});
+ if(matchMedia('(pointer:fine)').matches)try{const r=cv.requestPointerLock();if(r&&r.catch)r.catch(()=>{})}catch(e){}}
+
+function update(d){
+ p.time+=d;if(p.msg>0&&(p.msg-=d)<=0)$('say').textContent='';
+
+ // Player movement
+ p.yaw+=((keys.ArrowLeft?1:0)-(keys.ArrowRight?1:0))*2.4*d;
+ let f=(keys.KeyW||keys.ArrowUp?1:0)-(keys.KeyS||keys.ArrowDown?1:0),r=(keys.KeyD?1:0)-(keys.KeyA?1:0);
+ if(joy){f=-joy.dy;r=joy.dx}
+ const l=Math.hypot(f,r),mv=l>.15;if(l>1){f/=l;r/=l}
+ const want=(keys.ShiftLeft||keys.ShiftRight||runB)&&mv;
+ if(p.sta<=0)p.tired=true;if(p.sta>.3)p.tired=false;
+ const run=want&&!p.tired;
+ p.sta=Math.max(0,Math.min(1,p.sta+(run?-d/4.5:d/(p.n>4?5:7))));$('st').style.width=Math.round(p.sta*100)+'%';
+ if(mv){
+  const v=(run?5.6:3.2)*d,s=Math.sin(p.yaw),c=Math.cos(p.yaw),dx=(-s*f+c*r)*v,dz=(-c*f-s*r)*v;
+  const ok=(x,z)=>!wall(x-.4,z-.4)&&!wall(x+.4,z-.4)&&!wall(x-.4,z+.4)&&!wall(x+.4,z+.4);
+  if(ok(p.x+dx,p.z))p.x+=dx;if(ok(p.x,p.z+dz))p.z+=dz;
+  const b=p.bob;p.bob+=d*(run?11:7);
+  if(Math.floor(b/Math.PI)!==Math.floor(p.bob/Math.PI))noise(run?260:160,.09,run?.35:.15)}
+
+ // Fuses
+ for(let i=fuses.length-1;i>=0;i--){
+  const q=fuses[i];q.rotation.y+=d*2;q.position.y=1+Math.sin(p.time*2+i)*.1;
+  if(far(q.position,p)<1.1){
+   sc.remove(q);fuses.splice(i,1);p.n++;p.ch=Math.min(3,p.ch+1);hud();tone(500,1000,.25,.25);
+   if(p.n===5){amb.color.set(0xff2010);amb.intensity=.4;scream(.5);say('Power is back. Get to the elevator. Run!',5)}
+   else say('Fuse '+p.n+' of 5. It heard that.',3);
+   m.wake=0;if(m.stun<=0){m.mode='hunt';m.lost=6}}}
+
+ // Arrow and exit
+ const goal=p.n>4?{x:S,z:S}:fuses.map(q=>q.position).sort((a,b)=>far(a,p)-far(b,p))[0];
+ if(goal){
+  const y=Math.atan2(-(goal.x-p.x),-(goal.z-p.z));
+  $('ar').style.transform='rotate('+(p.yaw-y).toFixed(2)+'rad)';
+  $('di').textContent=(p.n>4?'Elevator ':'Fuse ')+Math.round(far(goal,p))+' m'}
+ if(p.n>4&&far(p,{x:S,z:S})<1.4)return end(true);
+
+ // Monster behaviour
+ const z=far(p,m);
+ if(m.stun>0){m.stun-=d;if(m.stun<=0){const c=away(17);m.x=c.x;m.z=c.z;m.mode='roam';m.nx=null;m.wake=p.n>4?0:3}}
+ else if(m.wake>0)m.wake-=d;
+ else{
+  const see=z<17&&los(),hear=run&&z<13;
+  if(see||hear||p.n>4){if(m.mode==='roam'&&z<20){scream(.4);say('It has found you.',1.5)}m.mode='hunt';m.lost=5}
+  else if(m.mode==='hunt'&&(m.lost-=d)<=0){m.mode='roam';m.nx=null;say('You lost it. For now.',2)}
+  if(m.mode==='roam'&&Math.hypot(m.x-m.tx,m.z-m.tz)<.5){const o=cells().filter(c=>far(c,p)<16);const c=o[Math.floor(Math.random()*o.length)];m.tx=c.x;m.tz=c.z}
+  if(m.mode==='hunt'&&see&&z<S)m.nx={x:p.x,z:p.z};
+  else if(!m.nx||Math.hypot(m.nx.x-m.x,m.nx.z-m.z)<.08)m.nx=next(m,m.mode==='hunt'?p:{x:m.tx,z:m.tz});
+  const q=Math.hypot(m.nx.x-m.x,m.nx.z-m.z),v=Math.min(q,(m.mode==='hunt'?3.7+p.n*.17:2.5)*d);
+  if(q>.001){m.x+=(m.nx.x-m.x)/q*v;m.z+=(m.nx.z-m.z)/q*v}}
+
+ // Monster animation and sound
+ mon.position.set(m.x,0,m.z);mon.rotation.y=Math.atan2(p.x-m.x,p.z-m.z);
+ const w=p.time*(m.mode==='hunt'?13:6);
+ limbs.forEach((q,i)=>{q.rotation.x=m.stun>0?(i<2?-2.4:0):(m.mode==='hunt'&&i<2?-1.3:0)+Math.sin(w+i*Math.PI*(i>1?1:.8))*.55});
+ head.rotation.z=Math.sin(p.time*17)*.12*(m.mode==='hunt'?1:.3);
+ m.beat-=d;if(z<22&&m.beat<=0){tone(62,38,.18,.6*(1-z/24));m.beat=Math.max(.28,z/18)}
+ m.step-=d;if(z<15&&m.step<=0&&m.stun<=0){noise(95,.14,.8*(1-z/15));m.step=m.mode==='hunt'?.24:.5}
+ if(dr&&ac)dr.gain.value=.05+(m.mode==='hunt'?.1:0);
+ torch.intensity=z<9&&!calm?1.2+Math.sin(p.time*9)*.5:1.9;
+ if(z<.95&&m.stun<=0){mode='dead';t0=.95;$('say').textContent='';scream(.9);noise(500,.9,.8);jaw.scale.y=2.6}
+}
+
+// Camera, including the jumpscare
+function place(d){
+ const sh=mode==='play'&&!calm;
+ cam.position.set(p.x,1.62+(sh?Math.sin(p.bob*2)*.035:0),p.z);cam.rotation.set(p.pit,p.yaw,0);
+ if(mode==='dead'){
+  t0-=d;const s=Math.sin(p.yaw),c=Math.cos(p.yaw),k=.55+Math.max(0,t0)*.5;
+  mon.position.set(p.x-s*k,-.68,p.z-c*k);mon.rotation.y=p.yaw;cam.rotation.x=0;torch.intensity=1.6;
+  if(!calm){cam.rotation.z=(Math.random()-.5)*.09;head.rotation.z=(Math.random()-.5)*.4}
+  if(t0<=0)end(false)}
+}
+function size(){const w=box.clientWidth,h=box.clientHeight;if(!w||!h)return;re.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()}
+function loop(t){
+ const d=Math.min(.05,(t-last)/1000||0);last=t;
+ if(mode==='play')update(d);place(d);
+ const o=+$('fx').style.opacity;if(o>0)$('fx').style.opacity=Math.max(0,o-d*1.6);
+ re.render(sc,cam);requestAnimationFrame(loop)}
+
+// Controls
+const look=(x,y)=>{p.yaw-=x*.0028;p.pit=Math.max(-1.1,Math.min(1.1,p.pit-y*.0028))};
+cv.addEventListener('keydown',e=>{
+ if(mode!=='play')return;if(e.code==='Escape')return pause();
+ if(/^(Key[WASDF]|Arrow|Shift|Space)/.test(e.code)){e.preventDefault();if(!e.repeat&&(e.code==='KeyF'||e.code==='Space'))flash();keys[e.code]=true}});
+cv.addEventListener('keyup',e=>{keys[e.code]=false});
+cv.addEventListener('blur',()=>{keys={}});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){pause();if(ac)ac.suspend()}});
+document.addEventListener('pointerlockchange',()=>{if(!document.pointerLockElement)pause()});
+document.addEventListener('mousemove',e=>{if(document.pointerLockElement===cv&&mode==='play')look(e.movementX,e.movementY)});
+cv.addEventListener('pointerdown',e=>{
+ if(mode!=='play')return;cv.focus({preventScroll:true});
+ if(document.pointerLockElement)return flash();
+ cv.setPointerCapture(e.pointerId);
+ if(e.pointerType==='touch'&&e.offsetX<box.clientWidth*.45)joy={id:e.pointerId,x:e.clientX,y:e.clientY,dx:0,dy:0};
+ else drag={id:e.pointerId,x:e.clientX,y:e.clientY}});
+cv.addEventListener('pointermove',e=>{
+ if(joy&&joy.id===e.pointerId){joy.dx=Math.max(-1,Math.min(1,(e.clientX-joy.x)/45));joy.dy=Math.max(-1,Math.min(1,(e.clientY-joy.y)/45))}
+ else if(drag&&drag.id===e.pointerId){look((e.clientX-drag.x)*1.8,(e.clientY-drag.y)*1.8);drag.x=e.clientX;drag.y=e.clientY}});
+['pointerup','pointercancel'].forEach(n=>cv.addEventListener(n,e=>{if(joy&&joy.id===e.pointerId)joy=null;if(drag&&drag.id===e.pointerId)drag=null}));
+$('run').addEventListener('pointerdown',e=>{e.preventDefault();runB=true});
+['pointerup','pointerleave','pointercancel'].forEach(n=>$('run').addEventListener(n,()=>{runB=false}));
+$('fl').addEventListener('click',()=>{flash();cv.focus({preventScroll:true})});
+$('go').onclick=begin;
+$('mu').onclick=()=>{muted=!muted;$('mu').setAttribute('aria-pressed',muted);$('mu').textContent=muted?'Unmute':'Mute';if(mg)mg.gain.value=muted?0:.6};
+
+build();size();new ResizeObserver(size).observe(box);requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
